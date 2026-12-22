@@ -46,7 +46,6 @@ func main() {
 
 func h() *gin.Engine {
 	e := xapp.NewGin()
-	defer openapi(e)
 
 	e.Any("/ping", func(c *gin.Context) {
 		xlog.DebugCtx(c, "ok")
@@ -60,15 +59,4 @@ func h() *gin.Engine {
 
 	admin.Route(e)
 	return e
-}
-
-func openapi(e *gin.Engine) {
-	_, err := xapp.GenerateOpenAPIDoc(e,
-		xapp.WithBearerAuth(),
-		xapp.WithInfo("Egg", "1.0.0"),
-		xapp.WithServer("http://127.0.0.1:3003", "Local"),
-	)
-	if err != nil {
-		xlog.Error("Failed to generate OpenAPI doc", xlog.Err(err))
-	}
 }
