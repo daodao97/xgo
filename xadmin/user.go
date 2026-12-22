@@ -50,10 +50,11 @@ func SetWebSite(data map[string]any) {
 }
 
 type User struct {
-	Username  string `json:"username"`
-	Password  string `json:"password"`
-	Code      string `json:"code"`
-	EmailCode string `json:"email_code"`
+	Username       string `json:"username"`
+	Password       string `json:"password"`
+	Code           string `json:"code"`
+	EmailCode      string `json:"email_code"`
+	TurnstileToken string `json:"turnstile_token,omitempty"`
 }
 
 func loginHandler(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +64,10 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 			"code": 400,
 			"msg":  "Invalid request",
 		})
+		return
+	}
+
+	if !checkTurnstile(w, r, user.TurnstileToken, turnstileLogin) {
 		return
 	}
 

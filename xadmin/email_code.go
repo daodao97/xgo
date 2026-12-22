@@ -46,8 +46,9 @@ type LoginEmailCodeConf struct {
 }
 
 type emailCodeRequest struct {
-	Username string `json:"username"`
-	Email    string `json:"email"`
+	Username       string `json:"username"`
+	Email          string `json:"email"`
+	TurnstileToken string `json:"turnstile_token,omitempty"`
 }
 
 type emailCodeEntry struct {
@@ -150,6 +151,10 @@ func emailCodeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !checkTurnstile(w, r, req.TurnstileToken, turnstileEmailCode) {
+		return
+	}
+
 	email, err := resolveEmailCodeTarget(req)
 	if err != nil {
 		emailCodeResponseError(w, 400, err.Error())
@@ -191,12 +196,11 @@ func emailCodeHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func emailCodeStatusHandler(w http.ResponseWriter, r *http.Request) {
-	xhttp.ResponseJson(w, Map{
-		"code": 0,
-		"data": Map{
-			"enabled": loginEmailCodeEnabled(getLoginEmailCodeConf()),
-		},
-	})
+	data := Map{"enabled": loginEmailCodeEnabled(getLoginEmailCodeConf())}
+	if conf := loginTurnstile.Load(); conf != nil {
+		data["turnstile_site_key"] = conf.SiteKey
+	}
+	xhttp.ResponseJson(w, Map{"code": 0, "data": data})
 }
 
 func resolveEmailCodeTarget(req *emailCodeRequest) (string, error) {

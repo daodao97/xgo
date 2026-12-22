@@ -1,6 +1,4 @@
-function apiBaseURL() {
-  return (window.BASE_URL || window.OmsOptions?.axios?.baseURL || '/api').replace(/\/$/, '')
-}
+import { turnstileToken } from './turnstile'
 
 function loginForm() {
   return document.querySelector('#login #form')
@@ -14,24 +12,22 @@ function emailCodeInput(form) {
   return form?.querySelector('.input-email-code')
 }
 
-let emailCodeEnabled = false
-let emailCodeStatusLoaded = false
+function http() {
+  return window.App.config.globalProperties.$http
+}
 
-async function loadEmailCodeEnabled() {
-  if (emailCodeStatusLoaded) return emailCodeEnabled
+let statusRequest
 
-  emailCodeStatusLoaded = true
-  try {
-    const resp = await window.fetch(`${apiBaseURL()}/user/email/code/status`, {
-      method: 'GET',
-      credentials: 'include'
-    })
-    const data = await resp.json()
-    emailCodeEnabled = data.code === 0 && data.data?.enabled === true
-  } catch (_) {
-    emailCodeEnabled = false
+function loadStatus() {
+  if (!statusRequest) {
+    statusRequest = http().get('/user/email/code/status', { cacheEnable: false })
+      .then(resp => resp.data)
+      .catch(err => {
+        statusRequest = null
+        throw err
+      })
   }
-  return emailCodeEnabled
+  return statusRequest
 }
 
 function message(text, type = 'info') {
@@ -75,20 +71,10 @@ async function sendEmailCode(button) {
   button.disabled = true
   button.textContent = '发送中'
   try {
-    const resp = await window.fetch(`${apiBaseURL()}/user/email/code`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ username })
-    })
-    const data = await resp.json()
-    if (data.code !== 0) {
-      throw new Error(data.message || data.msg || '验证码发送失败')
-    }
+    await http().post('/user/email/code', { username })
     message('验证码已发送', 'success')
     startCountdown(button)
-  } catch (err) {
-    message(err?.message || '验证码发送失败', 'error')
+  } catch {
     button.disabled = false
     button.textContent = '发送验证码'
   }
@@ -96,13 +82,7 @@ async function sendEmailCode(button) {
 
 function ensureEmailCodeField() {
   const form = loginForm()
-  if (!form) return
-
-  if (!emailCodeEnabled) {
-    form.querySelector('.email-code')?.remove()
-    return
-  }
-  if (form.querySelector('.email-code')) return
+  if (!form || form.querySelector('.email-code')) return
 
   const row = document.createElement('div')
   row.className = 'email-code'
@@ -123,42 +103,36 @@ function ensureEmailCodeField() {
   form.insertBefore(row, loginButton || form.firstChild)
 }
 
-function patchLoginPayload() {
-  if (window.__xgoLoginEmailCodePatched) return
-  window.__xgoLoginEmailCodePatched = true
-
-  const rawOpen = XMLHttpRequest.prototype.open
-  const rawSend = XMLHttpRequest.prototype.send
-
-  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-    this.__xgoMethod = method
-    this.__xgoURL = String(url || '')
-    return rawOpen.call(this, method, url, ...rest)
-  }
-
-  XMLHttpRequest.prototype.send = function (body) {
-    const isLogin = String(this.__xgoMethod || '').toUpperCase() === 'POST' && this.__xgoURL.includes('/user/login')
-    const code = emailCodeInput(loginForm())?.value.trim()
-    if (isLogin && code && typeof body === 'string') {
-      try {
-        const data = JSON.parse(body)
-        if (!data.code && !data.email_code) {
-          data.code = code
-          body = JSON.stringify(data)
-        }
-      } catch (_) {}
-    }
-    return rawSend.call(this, body)
-  }
-}
-
 export function setupLoginEmailCode() {
-  patchLoginPayload()
-  const ensure = async () => {
-    await loadEmailCodeEnabled()
-    window.requestAnimationFrame(ensureEmailCodeField)
-  }
-  window.addEventListener('hashchange', ensure)
-  new MutationObserver(ensure).observe(document.body, { childList: true, subtree: true })
-  ensure()
+  // 仅拦截管理页的发码和登录请求，等待对应的人机验证完成后再提交。
+  http().interceptors.request.use(async config => {
+    if (config.method !== 'post' || !['/user/login', '/user/email/code'].includes(config.url)) {
+      return config
+    }
+    const form = loginForm()
+    const isLogin = config.url === '/user/login'
+    try {
+      const status = await loadStatus()
+      if (isLogin && status.enabled) {
+        ensureEmailCodeField()
+        const code = emailCodeInput(form)?.value.trim()
+        if (code) config.data.code = code
+      }
+      if (status.turnstile_site_key) {
+        config.data.turnstile_token = await turnstileToken(
+          form, status.turnstile_site_key, isLogin ? 'login' : 'email_code'
+        )
+      }
+      return config
+    } catch (err) {
+      // 管理页的错误提示需要请求配置。
+      throw Object.assign(new Error(err?.message || '登录验证加载失败，请重试'), { config })
+    }
+  })
+
+  loadStatus().then(status => {
+    if (!status.enabled) return
+    new MutationObserver(ensureEmailCodeField).observe(document.body, { childList: true, subtree: true })
+    ensureEmailCodeField()
+  }).catch(() => message('登录验证加载失败，请重试', 'error'))
 }
